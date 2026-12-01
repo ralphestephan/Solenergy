@@ -30,10 +30,13 @@ function useInView<T extends HTMLElement>(opts: IntersectionObserverInit = { thr
 export default function HeroPremium() {
   const { ref } = useInView<HTMLDivElement>({ threshold: 0.15 });
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // Owner order, 30 Nov 2026: the film ALWAYS plays (Low Power Mode, Save-Data, slow connections). Only Reduce Motion keeps the poster.
+  // When Safari/WebKit refuses play(), the SAME clip is swapped in as a looping image (Safari plays an MP4 inside an image).
+  const [asImage, setAsImage] = useState<string | null>(null);
 
   useEffect(() => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || asImage) return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
       v.pause();
       return;
@@ -49,27 +52,45 @@ export default function HeroPremium() {
     v.addEventListener("error", toH264);
     if (v.error) toH264();
     // SPEED (PageSpeed 19 Nov 2026): the film no longer downloads before the page is usable. It starts after the load
-    // event, never on Save-Data or a 2g connection (the poster picture stays), and the element carries preload="none"
-    // and no autoPlay attribute, so nothing is fetched until this runs.
-    const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (conn?.saveData || /(^|-)2g$/.test(conn?.effectiveType ?? "")) {
-      v.removeEventListener("error", toH264);
-      return;
-    }
+    // event, and the element carries preload="none" and no autoPlay attribute, so nothing is fetched until this runs.
+    const webkit = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android|Edg|Firefox/.test(navigator.userAgent);
+    let visible = true;
+    const swap = () => setAsImage(v.currentSrc || VIDEO.h264);
     // React does not emit the `muted` attribute in server HTML, and iOS refuses
     // to autoplay a video it cannot see is muted -- set it and start playback here.
+    let budget = 0;
     const start = () => {
       v.muted = true;
       v.preload = "auto";
-      v.play().catch(() => {});
+      v.play().catch((e: unknown) => {
+        if (webkit && e instanceof DOMException && e.name === "NotAllowedError") swap();
+      });
+      // 1.5 s budget on WebKit: a clip that has not started by then is refused (Low Power Mode).
+      window.clearTimeout(budget);
+      budget = window.setTimeout(() => {
+        if (visible && v.paused && webkit) swap();
+      }, 1500);
     };
     if (document.readyState === "complete") start();
     else window.addEventListener("load", start, { once: true });
+    // Watchdog: a stalled clip restarts; off screen it pauses silently and resumes in view.
+    const dog = window.setInterval(() => {
+      if (visible && !document.hidden && v.paused && v.src !== "" && v.preload === "auto") v.play().catch(() => {});
+    }, 2000);
+    const io = new IntersectionObserver(([e]) => {
+      visible = e.isIntersecting;
+      if (!visible) v.pause();
+      else if (v.preload === "auto") v.play().catch(() => {});
+    });
+    io.observe(v);
     return () => {
+      window.clearTimeout(budget);
+      window.clearInterval(dog);
+      io.disconnect();
       v.removeEventListener("error", toH264);
       window.removeEventListener("load", start);
     };
-  }, []);
+  }, [asImage]);
 
   return (
     <section
@@ -79,6 +100,17 @@ export default function HeroPremium() {
     >
       {/* Background video, unshaded */}
       <div className="absolute inset-0 bg-zinc-900">
+        {asImage ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            className="absolute inset-0 h-full w-full object-cover md:object-left"
+            src={asImage}
+            width={1920}
+            height={1080}
+            alt=""
+            aria-hidden="true"
+          />
+        ) : (
         <video
           ref={videoRef}
           className="absolute inset-0 h-full w-full object-cover md:object-left"
@@ -93,6 +125,7 @@ export default function HeroPremium() {
           <source src={VIDEO.av1} type='video/mp4; codecs="av01.0.05M.08"' />
           <source src={VIDEO.h264} type="video/mp4" />
         </video>
+        )}
       </div>
 
       {/* Content */}
